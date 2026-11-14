@@ -37,3 +37,6 @@ dashboard/screenshot_*.png
 # Logs & Local Environments
 *.log
 .env
+
+# Local Agent Instructions
+AGENTS.md
