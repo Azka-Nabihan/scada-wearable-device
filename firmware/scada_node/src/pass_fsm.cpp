@@ -1,4 +1,4 @@
-#include "config.h"
+#include "../include/config.h"
 
 // ============================================================================
 // SCaDA PASS Finite State Machine & 2-Stage Acoustic Alarm Implementation

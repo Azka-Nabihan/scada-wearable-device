@@ -3,7 +3,9 @@
 #include <SPI.h>
 #include <LoRa.h>
 #include <WiFi.h>
-#include "config.h"
+#include <math.h>
+#include "../include/config.h"
+#include "../include/sensors.h"
 
 // Forward Declarations dari modul pendukung
 void initPassHardware();
@@ -16,12 +18,6 @@ uint8_t evaluateRiskLevel(float psiScore, uint8_t spO2, uint8_t passState);
 // FreeRTOS Queues & Global State
 // ============================================================================
 static QueueHandle_t telemetryQueue;
-static volatile bool g_bmi160InterruptFlag = false;
-
-// ISR Handler untuk Pin Interrupt Hardware BMI160
-void IRAM_ATTR onBmi160Interrupt() {
-  g_bmi160InterruptFlag = true;
-}
 
 // Checksum XOR 8-bit
 uint8_t calculateChecksum(const TelemetryPacket& packet) {
@@ -34,85 +30,84 @@ uint8_t calculateChecksum(const TelemetryPacket& packet) {
 }
 
 // ============================================================================
-// CORE 1: Sensor Sampling, DSP Filtering, PASS FSM & PSI Calculation Task
+// CORE 1: Sensor Sampling (100 Hz PPG + 10 Hz Env/IMU), PASS FSM & PSI Task
 // ============================================================================
 void vSensorTask(void* pvParameters) {
   TelemetryPacket packet;
   packet.nodeId = DEFAULT_NODE_ID;
-
-  // Variabel simulasi & smoothing biosinyal
-  float simulatedHR = 82.0f;
-  float simulatedTemp = 36.6f;
-  uint8_t simulatedSpO2 = 98;
-  uint8_t simulatedRR = 16;
+  uint8_t cycleCount = 0;
 
   for (;;) {
-    // 1. Cek Sinyal Interupsi Hardware BMI160
-    if (g_bmi160InterruptFlag) {
-      g_bmi160InterruptFlag = false;
-      setMotionDetected(false); // Terdeteksi henti gerak oleh hardware
-    } else {
-      setMotionDetected(true);
+    // 1. Sampling MAX30102 pada ~100 Hz (tiap 10 ms) agar deteksi puncak PPG akurat
+    sampleMAX30102();
+
+    // 2. Setiap 100 ms (10 Hz): baca Suhu & IMU, update FSM, hitung mPSI, update Queue
+    cycleCount++;
+    if (cycleCount >= 10) {
+      cycleCount = 0;
+
+      readEnvironmentAndMotion();
+      VitalData vital = getVitalData();
+
+      // Update status gerak IMU ke PASS FSM
+      setMotionDetected(vital.isMoving);
+      uint8_t passState = updatePassFSM();
+
+      // Hitung mPSI & Evaluasi Risiko
+      float hr = vital.bpm;
+      float temp = vital.skinTemp;
+      uint8_t spo2 = static_cast<uint8_t>(roundf(vital.spo2));
+
+      float psi = calculatePSI(hr, temp);
+      uint8_t risk = evaluateRiskLevel(psi, spo2, passState);
+
+      // Susun Paket Telemetri 8-Byte
+      packet.heartRate   = static_cast<uint8_t>(roundf(hr));
+      packet.spO2        = spo2;
+      packet.temperature = static_cast<int8_t>(roundf(temp));
+      packet.respRate    = 0; // Belum ada sensor RR terpisah
+      packet.passState   = passState;
+      packet.riskLevel   = risk;
+      packet.checksum    = calculateChecksum(packet);
+
+      // Dorong ke FreeRTOS Queue (Non-Blocking Overwrite)
+      xQueueOverwrite(telemetryQueue, &packet);
     }
 
-    // 2. Update Finite State Machine PASS (Akustik 2-Stage)
-    uint8_t passState = updatePassFSM();
-
-    // 3. Kalkulasi Skor Fisiologis (Moran PSI) & Evaluasi Risiko
-    float psi = calculatePSI(simulatedHR, simulatedTemp);
-    uint8_t risk = evaluateRiskLevel(psi, simulatedSpO2, passState);
-
-    // 4. Susun Paket Telemetri 8-Byte
-    packet.heartRate   = static_cast<uint8_t>(simulatedHR);
-    packet.spO2        = simulatedSpO2;
-    packet.temperature = static_cast<int8_t>(simulatedTemp);
-    packet.respRate    = simulatedRR;
-    packet.passState   = passState;
-    packet.riskLevel   = risk;
-    packet.checksum    = calculateChecksum(packet);
-
-    // 5. Dorong ke FreeRTOS Queue (Non-Blocking Overwrite)
-    xQueueOverwrite(telemetryQueue, &packet);
-
-    vTaskDelay(pdMS_TO_TICKS(100)); // Siklus refresh 100 ms (10 Hz)
+    vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
 
 // ============================================================================
-// CORE 0: LoRa Direct Transceiver & Priority Preemption Task
+// CORE 0: LoRa Periodic Transmitter & Priority Preemption Task
 // ============================================================================
 void vLoRaTask(void* pvParameters) {
   TelemetryPacket currentPacket;
+  TickType_t lastTxTick = xTaskGetTickCount();
 
   for (;;) {
-    // 1. Cek Paket Masuk dari Base Station (Polling PING)
-    int packetSize = LoRa.parsePacket();
-    if (packetSize > 0) {
-      uint8_t targetId = LoRa.read();
-      uint8_t cmdCode  = LoRa.read();
-
-      // Jika Posko memanggil ID kita (Polling match)
-      if (targetId == DEFAULT_NODE_ID && cmdCode == 0xAA) {
-        if (xQueuePeek(telemetryQueue, &currentPacket, 0) == pdTRUE) {
-          LoRa.beginPacket();
-          LoRa.write(reinterpret_cast<uint8_t*>(&currentPacket), sizeof(TelemetryPacket));
-          LoRa.endPacket();
-        }
-      }
-    }
-
-    // 2. Mode Priority Preemption: Jika PASS Darurat / SOS Aktif, Kirim Instan!
     if (xQueuePeek(telemetryQueue, &currentPacket, 0) == pdTRUE) {
-      if (currentPacket.passState == 2 || currentPacket.passState == 3) {
-        // Broadcast SOS darurat tanpa antre
+      bool isEmergency = (currentPacket.passState == 2 || currentPacket.passState == 3);
+      TickType_t intervalTicks = pdMS_TO_TICKS(isEmergency ? LORA_SOS_INTERVAL_MS : LORA_TX_INTERVAL_MS);
+      TickType_t nowTick = xTaskGetTickCount();
+
+      if ((nowTick - lastTxTick) >= intervalTicks) {
+        lastTxTick = nowTick;
+
         LoRa.beginPacket();
         LoRa.write(reinterpret_cast<uint8_t*>(&currentPacket), sizeof(TelemetryPacket));
         LoRa.endPacket();
-        vTaskDelay(pdMS_TO_TICKS(500)); // Ulangi kirim tiap 500 ms saat darurat
+
+        Serial.printf("[LoRa TX] HR:%d SpO2:%d Temp:%d PASS:%d Risk:%d\n",
+                      currentPacket.heartRate,
+                      currentPacket.spO2,
+                      currentPacket.temperature,
+                      currentPacket.passState,
+                      currentPacket.riskLevel);
       }
     }
 
-    vTaskDelay(pdMS_TO_TICKS(10)); // Yielding CPU Core 0
+    vTaskDelay(pdMS_TO_TICKS(20)); // Yielding CPU Core 0
   }
 }
 
@@ -121,20 +116,22 @@ void vLoRaTask(void* pvParameters) {
 // ============================================================================
 void setup() {
   Serial.begin(115200);
+  delay(500);
 
-  // 1. Matikan Total Radio Wi-Fi & Bluetooth untuk Menghemat Baterai
+  // 1. Matikan Radio Wi-Fi & Bluetooth untuk Menghemat Baterai
   WiFi.mode(WIFI_OFF);
   btStop();
 
-  // 2. Inisialisasi Bus I2C
+  // 2. Inisialisasi Bus I2C & Sensor Fisik (MAX30102, MCP9808, BMI160/LSM6DS3)
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
+  initSensors();
 
   // 3. Inisialisasi Hardware PASS & Buzzer
   initPassHardware();
-  attachInterrupt(digitalPinToInterrupt(PIN_BMI160_INT1), onBmi160Interrupt, RISING);
 
-  // 4. Inisialisasi Modul LoRa Ra-02 (SX1276)
+  // 4. Inisialisasi Modul LoRa Ra-02 (SX1278 433 MHz)
   SPI.begin(PIN_LORA_SCK, PIN_LORA_MISO, PIN_LORA_MOSI, PIN_LORA_SS);
+  LoRa.setSPI(SPI);
   LoRa.setPins(PIN_LORA_SS, PIN_LORA_RST, PIN_LORA_DIO0);
 
   if (!LoRa.begin(LORA_FREQUENCY_HZ)) {
@@ -142,12 +139,14 @@ void setup() {
     while (1) delay(1000);
   }
 
+  LoRa.setTxPower(LORA_TX_POWER_DBM);
   LoRa.setSpreadingFactor(LORA_SPREADING_FACTOR);
   LoRa.setSignalBandwidth(LORA_SIGNAL_BANDWIDTH);
   LoRa.setCodingRate4(LORA_CODING_RATE);
-  LoRa.setTxPower(LORA_TX_POWER_DBM);
+  LoRa.setSyncWord(LORA_SYNC_WORD);
+  LoRa.enableCrc();
 
-  Serial.println("[SCaDA] Node Wearable Siap (Direct LoRa 915 MHz Active).");
+  Serial.println("[SCaDA] Node Wearable Siap (FreeRTOS + LoRa 433 MHz Active).");
 
   // 5. Inisialisasi FreeRTOS Queue (Kapasitas 1 Item / Overwrite)
   telemetryQueue = xQueueCreate(1, sizeof(TelemetryPacket));
@@ -175,6 +174,5 @@ void setup() {
 }
 
 void loop() {
-  // FreeRTOS vTaskDelete murni mengosongkan superloop default
   vTaskDelete(NULL);
 }

@@ -7,7 +7,7 @@
 // ESP32 DevKit V1 -> USB Serial ke Dashboard Laptop (JSON Stream)
 // ============================================================================
 
-// Pinout SPI LoRa SX1276 (Sama persis dengan Node)
+// Pinout SPI LoRa Ra-02 (SX1278 433 MHz)
 #define PIN_LORA_SCK          18
 #define PIN_LORA_MISO         19
 #define PIN_LORA_MOSI         23
@@ -15,14 +15,12 @@
 #define PIN_LORA_RST          14
 #define PIN_LORA_DIO0         2
 
-#define LORA_FREQUENCY_HZ     915E6
-#define LORA_SPREADING_FACTOR 8
+#define LORA_FREQUENCY_HZ     433E6
+#define LORA_SPREADING_FACTOR 7
 #define LORA_SIGNAL_BANDWIDTH 125E3
 #define LORA_CODING_RATE      5
+#define LORA_SYNC_WORD        0x12
 #define LORA_TX_POWER_DBM     17
-
-#define TOTAL_SQUAD_NODES     5
-#define POLLING_INTERVAL_MS   3000 // Giliran polling tiap 3 detik
 
 #pragma pack(push, 1)
 struct TelemetryPacket {
@@ -37,9 +35,6 @@ struct TelemetryPacket {
 };
 #pragma pack(pop)
 
-static uint8_t currentPollingId = 1;
-static unsigned long lastPollTime = 0;
-
 uint8_t verifyChecksum(const TelemetryPacket& packet) {
   const uint8_t* ptr = reinterpret_cast<const uint8_t*>(&packet);
   uint8_t xorSum = 0;
@@ -49,18 +44,12 @@ uint8_t verifyChecksum(const TelemetryPacket& packet) {
   return xorSum;
 }
 
-void sendPollingPing(uint8_t targetNodeId) {
-  LoRa.beginPacket();
-  LoRa.write(targetNodeId); // Target Node ID
-  LoRa.write(0xAA);         // Command: POLL_TELEMETRY
-  LoRa.endPacket();
-}
-
 void setup() {
   Serial.begin(115200);
-  while (!Serial) delay(10);
+  delay(500);
 
   SPI.begin(PIN_LORA_SCK, PIN_LORA_MISO, PIN_LORA_MOSI, PIN_LORA_SS);
+  LoRa.setSPI(SPI);
   LoRa.setPins(PIN_LORA_SS, PIN_LORA_RST, PIN_LORA_DIO0);
 
   if (!LoRa.begin(LORA_FREQUENCY_HZ)) {
@@ -71,27 +60,14 @@ void setup() {
   LoRa.setSpreadingFactor(LORA_SPREADING_FACTOR);
   LoRa.setSignalBandwidth(LORA_SIGNAL_BANDWIDTH);
   LoRa.setCodingRate4(LORA_CODING_RATE);
+  LoRa.setSyncWord(LORA_SYNC_WORD);
   LoRa.setTxPower(LORA_TX_POWER_DBM);
+  LoRa.enableCrc();
 
-  Serial.println("{\"status\":\"ready\",\"role\":\"base_station\",\"freq\":\"915MHz\"}");
+  Serial.println("{\"status\":\"ready\",\"role\":\"base_station\",\"freq\":\"433MHz\"}");
 }
 
 void loop() {
-  unsigned long now = millis();
-
-  // 1. Scheduler Polling Master Terjadwal
-  if (now - lastPollTime >= POLLING_INTERVAL_MS) {
-    lastPollTime = now;
-    sendPollingPing(currentPollingId);
-
-    // Rotasi ke ID berikutnya (1 -> 2 -> 3 -> 4 -> 5 -> 1)
-    currentPollingId++;
-    if (currentPollingId > TOTAL_SQUAD_NODES) {
-      currentPollingId = 1;
-    }
-  }
-
-  // 2. Menerima Paket Balasan atau Broadcast SOS Darurat
   int packetSize = LoRa.parsePacket();
   if (packetSize == sizeof(TelemetryPacket)) {
     TelemetryPacket packet;
@@ -100,9 +76,7 @@ void loop() {
     int rssi = LoRa.packetRssi();
     float snr = LoRa.packetSnr();
 
-    // Verifikasi Integritas Data via Checksum
     if (verifyChecksum(packet) == packet.checksum) {
-      // Cetak JSON terstruktur untuk dikonsumsi Dashboard Laptop
       Serial.print("{\"type\":\"telemetry\",");
       Serial.print("\"node_id\":");      Serial.print(packet.nodeId);
       Serial.print(",\"hr\":");          Serial.print(packet.heartRate);
