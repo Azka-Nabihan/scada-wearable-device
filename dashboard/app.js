@@ -20,12 +20,21 @@ const STATE = {
   lastPacketTime: null, // Waktu epoch ms paket telemetri LoRa terakhir
   linkStatus: 'WAITING', // 'WAITING', 'LIVE', 'UNSTABLE', 'LOST'
   lastValidTelemetry: null,
-  history: [],      // Sliding window 60 telemetry points for Canvas
-  sessionLog: []    // Full session records for CSV Export
+  history: [],      // Sliding window 60 telemetry points for Canvas & AI
+  sessionLog: [],   // Full session records for CSV Export
+  aiBaseline: {
+    hrSamples: [],
+    tempSamples: [],
+    baseHr: null,
+    baseTemp: null,
+    maxSamples: 20
+  },
+  lastAiPrediction: null
 };
 
 const MAX_HISTORY_POINTS = 60;
 const MAX_TABLE_ROWS = 200;
+const AI_MIN_SAMPLES = 10;
 
 // Audio Synthesizer State
 let audioCtx = null;
@@ -75,6 +84,9 @@ const DOM = {
   statusPsi: document.getElementById('status-psi'),
   psiMeterFill: document.getElementById('psi-meter-fill'),
   cardPsi: document.getElementById('card-psi'),
+  aiRow: document.getElementById('ai-trajectory-row'),
+  valAiTrajectory: document.getElementById('val-ai-trajectory'),
+  valAiConf: document.getElementById('val-ai-conf'),
 
   // Analytics & History
   chartCanvas: document.getElementById('chart-canvas'),
@@ -181,6 +193,52 @@ function parseSerialLine(line) {
   const cleanLine = line.trim();
   if (!cleanLine) return null;
 
+  // Format 0: JSON Stream dari scada_base_station/src/main.cpp
+  if (cleanLine.startsWith('{') && cleanLine.endsWith('}')) {
+    try {
+      const obj = JSON.parse(cleanLine);
+      if (obj.type === 'telemetry') {
+        const hr = Number(obj.hr) || 0;
+        const spo2 = Number(obj.spo2) || 0;
+        const temp = Number(obj.temp) || 0;
+        const pass = Number(obj.pass) || 0;
+        const risk = Number(obj.risk) || 0;
+
+        if (obj.rssi !== undefined) STATE.lastRssi = parseInt(obj.rssi, 10);
+        if (obj.snr !== undefined) STATE.lastSnr = parseFloat(obj.snr);
+        updateRadioLinkUI();
+
+        // Hitung PSI (Moran et al.) selaras dengan psi_calculator.cpp
+        const hrComp = Math.min(1, Math.max(0, (hr - 75) / (190 - 75)));
+        const tCoreComp = Math.min(1, Math.max(0, ((temp + 0.8) - 36.8) / (39.5 - 36.8)));
+        const psi = Math.min(10, Math.max(0, 5 * hrComp + 5 * tCoreComp));
+
+        const riskTags = ['SAFE', 'WARN', 'CRIT'];
+        const alarmStates = ['OK', 'PRE', 'SOS', 'SOS'];
+
+        return {
+          type: 'TELEMETRY',
+          timestamp: new Date().toLocaleTimeString('id-ID', { hour12: false }),
+          isoTime: new Date().toISOString(),
+          node: `SCaDA Cuff #${obj.node_id ?? 1}`,
+          hr,
+          spo2,
+          temp,
+          psi,
+          psiTag: riskTags[risk] || 'SAFE',
+          stat: pass === 0 ? 'MOVE' : 'STILL',
+          alarm: alarmStates[pass] || 'OK',
+          pkt: ++STATE.totalPackets,
+          rssi: STATE.lastRssi,
+          snr: STATE.lastSnr
+        };
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Format 1: Baris RSSI & SNR
   // [PAKET MASUK!] Panjang: 96 byte | RSSI: -54 dBm | SNR: 8.5 dB
   if (cleanLine.includes('PAKET MASUK') || cleanLine.includes('RSSI:')) {
@@ -245,14 +303,14 @@ function ingestTelemetryData(data) {
 
   // 1. Update Kartu Metrik
   DOM.valHr.textContent = data.hr;
-  if (data.hr < 50 || data.hr > 120) {
-    DOM.cardHr.className = 'metric-card alert-warn';
-    DOM.statusHr.textContent = data.hr < 50 ? 'Bradikardia' : 'Takikardia Ringan';
-  } else if (data.hr < 40 || data.hr > 140) {
+  if (data.hr < 40 || data.hr > 140) {
     DOM.cardHr.className = 'metric-card alert-crit';
     DOM.statusHr.textContent = 'Kritis Tidak Wajar';
+  } else if (data.hr < 50 || data.hr > 120) {
+    DOM.cardHr.className = 'metric-card alert-warn';
+    DOM.statusHr.textContent = data.hr < 50 ? 'Bradikardia' : 'Takikardia Ringan';
   } else {
-    DOM.cardHr.className = 'metric-card';
+    DOM.cardHr.className = 'metric-card alert-safe';
     DOM.statusHr.textContent = 'Rentang Normal';
   }
 
@@ -264,7 +322,7 @@ function ingestTelemetryData(data) {
     DOM.cardSpo2.className = 'metric-card alert-warn';
     DOM.statusSpo2.textContent = 'Waspada Perfusi (<95%)';
   } else {
-    DOM.cardSpo2.className = 'metric-card';
+    DOM.cardSpo2.className = 'metric-card alert-safe';
     DOM.statusSpo2.textContent = 'Perfusi Oksigen Baik';
   }
 
@@ -280,7 +338,7 @@ function ingestTelemetryData(data) {
     DOM.cardTemp.className = 'metric-card alert-warn';
     DOM.statusTemp.textContent = 'Sensor Tidak Menempel Kulit';
   } else {
-    DOM.cardTemp.className = 'metric-card';
+    DOM.cardTemp.className = 'metric-card alert-safe';
     DOM.statusTemp.textContent = 'Suhu Kulit Normal';
   }
 
@@ -302,27 +360,114 @@ function ingestTelemetryData(data) {
     DOM.statusPsi.textContent = 'Beban Termal/Kardio Tinggi';
   } else {
     DOM.valPsiTag.className = 'metric-tag tag-safe';
-    DOM.cardPsi.className = 'metric-card';
+    DOM.cardPsi.className = 'metric-card alert-safe';
     DOM.statusPsi.textContent = 'Beban Fisiologis Aman';
   }
 
   // 2. Update Alarm FSM Banner
   updateAlarmFsm(data);
 
-  // 3. Masukkan ke buffer history grafik
+  // 3. Update Online Baseline & Buffer History (Canvas + AI Trajectory)
+  updateAiBaseline(data.hr, data.temp);
   STATE.history.push({
     hr: data.hr,
+    temp: data.temp,
     psi: data.psi,
-    time: data.timestamp
+    time: data.timestamp,
+    tsMs: typeof data.tsMs === 'number' ? data.tsMs : Date.now()
   });
   if (STATE.history.length > MAX_HISTORY_POINTS) {
     STATE.history.shift();
   }
+  updateAiTrajectoryUI();
 
   // 4. Masukkan ke tabel telemetri dan log sesi
   appendTableRow(data);
   STATE.sessionLog.push(data);
   updateWatchdog();
+}
+
+function updateAiBaseline(hr, temp) {
+  if (!window.ScadaML) return;
+  const b = STATE.aiBaseline;
+  if (b.hrSamples.length >= b.maxSamples) return;
+
+  if (hr >= 35 && hr <= 220 && temp >= 25 && temp <= 45) {
+    b.hrSamples.push(hr);
+    b.tempSamples.push(temp);
+    b.baseHr = window.ScadaML.computeMedian(b.hrSamples);
+    b.baseTemp = window.ScadaML.computeMedian(b.tempSamples);
+  }
+}
+
+function updateAiTrajectoryUI() {
+  if (!DOM.valAiTrajectory || !DOM.valAiConf) return;
+
+  const n = STATE.history.length;
+  if (n === 0) {
+    DOM.valAiTrajectory.textContent = 'MENUNGGU';
+    DOM.valAiTrajectory.className = 'ai-badge ai-idle';
+    DOM.valAiConf.textContent = '--%';
+    STATE.lastAiPrediction = null;
+    return;
+  }
+
+  if (n < AI_MIN_SAMPLES) {
+    DOM.valAiTrajectory.textContent = `KALIBRASI (${n}/${AI_MIN_SAMPLES})`;
+    DOM.valAiTrajectory.className = 'ai-badge ai-calibrating';
+    DOM.valAiConf.textContent = '--%';
+    STATE.lastAiPrediction = null;
+    return;
+  }
+
+  if (!window.ScadaML || !window.SCADA_MLP_WEIGHTS) {
+    DOM.valAiTrajectory.textContent = 'MODEL N/A';
+    DOM.valAiTrajectory.className = 'ai-badge ai-idle';
+    DOM.valAiConf.textContent = '--%';
+    return;
+  }
+
+  const features = window.ScadaML.extractWindowFeatures(
+    STATE.history,
+    STATE.aiBaseline.baseHr,
+    STATE.aiBaseline.baseTemp
+  );
+  if (!features) return;
+
+  const pred = window.ScadaML.predictFatigueMLP(features, window.SCADA_MLP_WEIGHTS);
+  if (!pred) return;
+
+  STATE.lastAiPrediction = pred;
+
+  const badgeMeta = {
+    NORMAL_REST: { text: 'NORMAL REST', cls: 'ai-badge ai-rest' },
+    ACTIVE_STRAIN: { text: 'ACTIVE STRAIN', cls: 'ai-badge ai-strain' },
+    RECOVERY: { text: 'RECOVERY', cls: 'ai-badge ai-recovery' }
+  };
+  const meta = badgeMeta[pred.label] || { text: pred.label, cls: 'ai-badge ai-idle' };
+
+  DOM.valAiTrajectory.textContent = meta.text;
+  DOM.valAiTrajectory.className = meta.cls;
+  DOM.valAiConf.textContent = `${Math.round(pred.confidence * 100)}%`;
+
+  if (DOM.aiRow) {
+    const pStr = window.SCADA_MLP_WEIGHTS.labels
+      .map((lbl, idx) => `${lbl}: ${(pred.probs[idx] * 100).toFixed(1)}%`)
+      .join(' | ');
+    DOM.aiRow.title = `Lapis 2 AI (MLP 11-32-16-3) — ${pStr}`;
+  }
+}
+
+function resetAiState() {
+  STATE.aiBaseline = {
+    hrSamples: [],
+    tempSamples: [],
+    baseHr: null,
+    baseTemp: null,
+    maxSamples: 20
+  };
+  STATE.lastAiPrediction = null;
+  updateAiTrajectoryUI();
 }
 
 function updateRadioLinkUI() {
@@ -360,11 +505,11 @@ function updateWatchdog() {
     return;
   }
 
-  const elapsedSec = Math.floor((Date.now() - STATE.lastPacketTime) / 1000);
+  const elapsedSec = STATE.isDemoPreview ? 0 : Math.floor((Date.now() - STATE.lastPacketTime) / 1000);
 
   // Label durasi terakhir diterima
   if (DOM.valLastSeen) {
-    DOM.valLastSeen.textContent = elapsedSec <= 1 ? 'Baru saja' : `${elapsedSec}s lalu`;
+    DOM.valLastSeen.textContent = STATE.isDemoPreview ? 'Demo statis' : (elapsedSec <= 1 ? 'Baru saja' : `${elapsedSec}s lalu`);
   }
 
   // Evaluasi status tautan radio:
@@ -817,13 +962,23 @@ if ('serial' in navigator) {
 // 9. AUTOMATION & TEST INGESTION HOOK (EVAL/DEVTOOLS COMPATIBLE)
 // ============================================================================
 // Memungkinkan pengujian otomatis dan inspeksi DOM tanpa tombol tiruan di UI
-window.ingestTelemetryLine = function(rawLine) {
+window.ingestTelemetryLine = function(rawLine, tsMsOverride) {
   STATE.isConnected = true;
   const parsed = parseSerialLine(rawLine);
   if (parsed && parsed.type === 'TELEMETRY') {
+    if (typeof tsMsOverride === 'number') {
+      parsed.tsMs = tsMsOverride;
+    }
     ingestTelemetryData(parsed);
   }
   return parsed;
+};
+
+window.resetTelemetrySession = function() {
+  STATE.history = [];
+  STATE.sessionLog = [];
+  STATE.totalPackets = 0;
+  resetAiState();
 };
 
 window.getTelemetryState = function() {
@@ -833,5 +988,55 @@ window.getTelemetryState = function() {
     sessionLogCount: STATE.sessionLog.length
   };
 };
+
+// Optional URL Query Demo Mode (?demo=kalibrasi|rest|strain|recovery) for offline preview
+(function runUrlDemoPreviewIfRequested() {
+  const params = new URLSearchParams(window.location.search);
+  const mode = (params.get('demo') || '').toLowerCase();
+  if (!mode) return;
+
+  STATE.isDemoPreview = true;
+  if (DOM.statusDot) DOM.statusDot.className = 'status-dot connected';
+  if (DOM.connectionLabel) DOM.connectionLabel.textContent = 'DEMO PREVIEW';
+
+  const t0 = Date.now() - 120000;
+  let seq = 0;
+  const pushPkt = (hr, spo2, temp, pass = 0) => {
+    const ts = t0 + seq * 1000;
+    seq++;
+    const hc = Math.min(1, Math.max(0, (hr - 75) / 115));
+    const tc = Math.min(1, Math.max(0, (temp + 0.8 - 36.8) / 2.7));
+    const psi = Math.min(10, Math.max(0, 5 * hc + 5 * tc));
+    const risk = (pass === 2 || pass === 3 || spo2 < 85 || psi >= 6.5 || spo2 < 90)
+      ? 2
+      : ((psi >= 3.0 || spo2 < 94) ? 1 : 0);
+
+    window.ingestTelemetryLine(JSON.stringify({
+      type: 'telemetry',
+      node_id: 1,
+      hr: Math.round(hr),
+      spo2: Math.round(spo2),
+      temp: Number(temp.toFixed(1)),
+      rr: 0,
+      pass,
+      risk,
+      rssi: -58,
+      snr: 8.5
+    }), ts);
+  };
+
+  if (mode === 'kalibrasi') {
+    for (let i = 0; i < 5; i++) pushPkt(74, 98, 34.4, 0);
+  } else if (mode === 'rest') {
+    for (let i = 0; i < 40; i++) pushPkt(74 + Math.sin(i * 0.25) * 1.5, 98, 34.4, 0);
+  } else if (mode === 'strain') {
+    for (let i = 0; i < 20; i++) pushPkt(74, 98, 34.4, 0);
+    for (let i = 0; i < 60; i++) pushPkt(115 + i * 0.55, 97, 34.8 + i * 0.015, 0);
+  } else if (mode === 'recovery') {
+    for (let i = 0; i < 20; i++) pushPkt(74, 98, 34.4, 0);
+    for (let i = 0; i < 25; i++) pushPkt(110 + i * 1.5, 96, 35.8, 0);
+    for (let i = 0; i < 60; i++) pushPkt(148 - i * 0.85, 97, 35.9 - i * 0.01, 0);
+  }
+})();
 
 console.log('SCaDA Command Center Engine siap. Gunakan window.ingestTelemetryLine() untuk simulasi paket.');

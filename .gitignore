@@ -40,3 +40,7 @@ dashboard/screenshot_*.png
 
 # Local Agent Instructions
 AGENTS.md
+
+# Machine Learning Datasets & Reference PDFs (Eksklusif Lokal)
+ml/data/
+ml/papers/

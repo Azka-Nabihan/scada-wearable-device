@@ -133,11 +133,11 @@
           </div>
         </article>
 
-        <!-- Card 4: Physiological Strain Index (mPSI, Moran et al. 1999) -->
+        <!-- Card 4: Physiological Strain Index (mPSI, Moran et al. 1998) -->
         <article class="metric-card" id="card-psi">
           <div class="metric-header">
-            <span class="metric-title">INDEKS BEBAN FISIOLOGIS</span>
-            <span class="metric-badge" id="badge-psi">MAX30102 + MCP9808</span>
+            <span class="metric-title">BEBAN FISIOLOGIS</span>
+            <span class="metric-badge" id="badge-psi">mPSI · AI</span>
           </div>
           <div class="metric-body">
             <span class="metric-number" id="val-psi">--</span>
@@ -152,6 +152,13 @@
               <span>3.0</span>
               <span>6.5 (Kritis)</span>
               <span>10</span>
+            </div>
+          </div>
+          <div class="ai-trajectory-row" id="ai-trajectory-row" aria-live="polite" title="Prediksi Lapis 2 AI (MLP 11-32-16-3, Hongn et al. 2025)">
+            <span class="ai-label">AI TRAJECTORY</span>
+            <div class="ai-pill-group">
+              <span class="ai-badge ai-idle" id="val-ai-trajectory">MENUNGGU</span>
+              <span class="ai-conf" id="val-ai-conf">--%</span>
             </div>
           </div>
           <div class="metric-footer">
@@ -230,7 +237,9 @@
     </footer>
   </div>
 
-  <!-- Script Module -->
-  <script type="module" src="app.js"></script>
+  <!-- Offline AI Weights, Inference Engine, & App -->
+  <script src="model_weights.js"></script>
+  <script src="ml_engine.js"></script>
+  <script src="app.js" defer></script>
 </body>
 </html>
