@@ -43,10 +43,12 @@ AGENTS.md
 .agents/
 skills-lock.json
 
-# Frontend Vite + React Build & Dependencies
+# Frontend Vite + React & Tauri Build Artifacts
 node_modules/
 dashboard-app/dist/
 dashboard-app/.vite/
+dashboard-app/src-tauri/target/
+dashboard-app/src-tauri/gen/
 
 # Machine Learning Datasets & Reference PDFs (Eksklusif Lokal)
 ml/data/

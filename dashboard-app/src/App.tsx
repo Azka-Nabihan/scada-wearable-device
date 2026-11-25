@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CommandHeader } from './components/CommandHeader';
 import { OxygenDropletIcon, PulseIcon, ThermometerIcon } from './components/Icons';
+import { PortPickerDialog } from './components/PortPickerDialog';
 import { PsiHeroCard } from './components/PsiHeroCard';
 import { SafetyBanner } from './components/SafetyBanner';
 import { SensorCard } from './components/SensorCard';
@@ -199,9 +200,25 @@ export function App() {
         onDelete={session.deleteWorkerProfile}
       />
 
+      <PortPickerDialog
+        isOpen={session.isPortPickerOpen}
+        ports={session.availablePorts}
+        isRefreshing={session.isRefreshingPorts}
+        onRefresh={() => {
+          void session.refreshPorts();
+        }}
+        onSelectPort={(portName) => {
+          void session.connectToPort(portName);
+        }}
+        onClose={session.closePortPicker}
+      />
+
       <footer className="border-t border-subtle bg-surface">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 text-xs text-ink-muted">
-          <span>SCaDA Command Center • Despro 2 Kelompok 23 DTE FTUI</span>
+          <span>
+            SCaDA Command Center • Despro 2 Kelompok 23 DTE FTUI
+            {session.autoSavePath ? ` · Auto-save: ${session.autoSavePath}` : ''}
+          </span>
           <span className="font-mono">
             LoRa SX1278 433 MHz (SF7/BW125/CR4-5) • Serial 115200 Baud
           </span>

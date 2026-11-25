@@ -1,0 +1,20 @@
+[package]
+name = "scada-command-center"
+version = "2.0.0"
+description = "SCaDA Command Center — Tactical Telemetry & Distress Monitor"
+authors = ["Kelompok 23 Despro 2 FTUI"]
+edition = "2021"
+
+[lib]
+name = "scada_command_center_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = "4"

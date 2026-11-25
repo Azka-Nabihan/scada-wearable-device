@@ -1,7 +1,18 @@
+import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { exportTelemetryCsv } from '../lib/csvExport';
+import {
+  CSV_HEADER_LINE,
+  exportTelemetryCsv,
+  formatCsvRowLine,
+} from '../lib/csvExport';
 import { buildDemoScenario } from '../lib/demoScenarios';
-import { WebSerialTransport } from '../lib/serialTransport';
+import { isTauriRuntime } from '../lib/runtime';
+import { createDefaultSerialTransport } from '../lib/serialTransport';
+import {
+  PortSelectionRequiredError,
+  TauriSerialTransport,
+  type PortEntry,
+} from '../lib/tauriSerialTransport';
 import {
   applyParsedLineToSession,
   computeNodeElapsedSec,
@@ -35,9 +46,23 @@ export interface RosterItem {
   runtime: NodeRuntimeState | null;
 }
 
+function makeSessionId(): string {
+  const now = new Date();
+  const d = now.toISOString().slice(0, 10).replace(/-/g, '');
+  const t = now.toTimeString().slice(0, 8).replace(/:/g, '');
+  return `${d}_${t}`;
+}
+
 export function useTelemetrySession(customTransport?: SerialTransport) {
-  const transportRef = useRef<SerialTransport>(customTransport ?? new WebSerialTransport());
+  const transportRef = useRef<SerialTransport>(customTransport ?? createDefaultSerialTransport());
   const sirenRef = useRef<SirenSynthesizer>(new SirenSynthesizer());
+  const autoSaveSessionIdRef = useRef<string>(makeSessionId());
+  const lastPersistedCountRef = useRef<number>(0);
+
+  const [availablePorts, setAvailablePorts] = useState<PortEntry[]>([]);
+  const [isPortPickerOpen, setIsPortPickerOpen] = useState(false);
+  const [isRefreshingPorts, setIsRefreshingPorts] = useState(false);
+  const [autoSavePath, setAutoSavePath] = useState<string | null>(null);
 
   const [session, setSession] = useState<MultiNodeSessionState>(() => {
     const savedWorkers = loadWorkersFromStorage();
@@ -116,6 +141,36 @@ export function useTelemetrySession(customTransport?: SerialTransport) {
       sirenRef.current.stop();
     }
   }, [globalSafety.hasAnySos, session.isAudioMuted, session.isDemoPreview]);
+
+  // Inisialisasi folder auto-save di runtime desktop Tauri
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void invoke<string>('get_auto_save_dir')
+      .then((dir) => setAutoSavePath(dir))
+      .catch(() => undefined);
+  }, []);
+
+  // Auto-save setiap paket baru ke CSV di AppLocalData saat runtime Tauri aktif
+  useEffect(() => {
+    if (!isTauriRuntime() || session.isDemoPreview) return;
+    const total = session.sessionLog.length;
+    if (total <= lastPersistedCountRef.current) {
+      lastPersistedCountRef.current = total;
+      return;
+    }
+    const newRecords = session.sessionLog.slice(lastPersistedCountRef.current);
+    lastPersistedCountRef.current = total;
+    for (const record of newRecords) {
+      const rowLine = formatCsvRowLine(record, session.workers);
+      void invoke<string>('append_session_csv_line', {
+        sessionId: autoSaveSessionIdRef.current,
+        header: CSV_HEADER_LINE,
+        rowLine,
+      })
+        .then((filePath) => setAutoSavePath(filePath))
+        .catch((err) => console.warn('Auto-save CSV gagal:', err));
+    }
+  }, [session.sessionLog, session.isDemoPreview, session.workers]);
 
   // Cleanup saat unmount
   useEffect(() => {
@@ -292,6 +347,70 @@ export function useTelemetrySession(customTransport?: SerialTransport) {
     });
   }, []);
 
+  const handleUnexpectedDisconnect = useCallback(() => {
+    sirenRef.current.stop();
+    setSession((prev) => ({
+      ...prev,
+      isConnected: false,
+      connectionError: 'Kabel USB Base Station terputus secara fisik.',
+    }));
+  }, []);
+
+  const markConnected = useCallback(() => {
+    setIsPortPickerOpen(false);
+    setSession((prev) => {
+      if (prev.isDemoPreview) {
+        const saved = loadWorkersFromStorage();
+        autoSaveSessionIdRef.current = makeSessionId();
+        lastPersistedCountRef.current = 0;
+        return {
+          ...createEmptySession(saved),
+          isConnected: true,
+        };
+      }
+      return {
+        ...prev,
+        isConnected: true,
+        connectionError: null,
+      };
+    });
+  }, []);
+
+  const refreshPorts = useCallback(async () => {
+    if (!(transportRef.current instanceof TauriSerialTransport)) return;
+    setIsRefreshingPorts(true);
+    try {
+      const ports = await transportRef.current.listPorts();
+      setAvailablePorts(ports);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setSession((prev) => ({ ...prev, connectionError: message }));
+    } finally {
+      setIsRefreshingPorts(false);
+    }
+  }, []);
+
+  const connectToPort = useCallback(
+    async (portName: string) => {
+      if (!(transportRef.current instanceof TauriSerialTransport)) return;
+      sirenRef.current.unlock();
+      setSession((prev) => ({ ...prev, connectionError: null }));
+      try {
+        await transportRef.current.connectToPort(
+          portName,
+          (line) => ingestLine(line),
+          handleUnexpectedDisconnect,
+        );
+        markConnected();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal membuka port serial.';
+        setIsPortPickerOpen(false);
+        setSession((prev) => ({ ...prev, connectionError: message }));
+      }
+    },
+    [ingestLine, handleUnexpectedDisconnect, markConnected],
+  );
+
   const connect = useCallback(async () => {
     sirenRef.current.unlock();
     setSession((prev) => ({ ...prev, connectionError: null }));
@@ -301,38 +420,22 @@ export function useTelemetrySession(customTransport?: SerialTransport) {
         (line) => {
           ingestLine(line);
         },
-        () => {
-          sirenRef.current.stop();
-          setSession((prev) => ({
-            ...prev,
-            isConnected: false,
-            connectionError: 'Kabel USB Base Station terputus secara fisik.',
-          }));
-        },
+        handleUnexpectedDisconnect,
       );
-      setSession((prev) => {
-        // Jika baru beralih dari mode demo ke USB live, bersihkan paket demo dan muat ulang pekerja nyata
-        if (prev.isDemoPreview) {
-          const saved = loadWorkersFromStorage();
-          return {
-            ...createEmptySession(saved),
-            isConnected: true,
-          };
-        }
-        return {
-          ...prev,
-          isConnected: true,
-          connectionError: null,
-        };
-      });
+      markConnected();
     } catch (err) {
+      if (err instanceof PortSelectionRequiredError) {
+        setAvailablePorts(err.ports);
+        setIsPortPickerOpen(true);
+        return;
+      }
       if (err instanceof Error && err.name === 'NotFoundError') {
         return;
       }
       const message = err instanceof Error ? err.message : 'Gagal membuka port serial.';
       setSession((prev) => ({ ...prev, connectionError: message }));
     }
-  }, [ingestLine]);
+  }, [ingestLine, handleUnexpectedDisconnect, markConnected]);
 
   const disconnect = useCallback(async () => {
     await transportRef.current.disconnect();
@@ -346,11 +449,15 @@ export function useTelemetrySession(customTransport?: SerialTransport) {
   }, []);
 
   const clearSessionLogs = useCallback(() => {
+    lastPersistedCountRef.current = 0;
+    autoSaveSessionIdRef.current = makeSessionId();
     setSession((prev) => ({ ...prev, sessionLog: [] }));
   }, []);
 
   const resetSession = useCallback(() => {
     sirenRef.current.stop();
+    lastPersistedCountRef.current = 0;
+    autoSaveSessionIdRef.current = makeSessionId();
     setSession(createEmptySession(loadWorkersFromStorage()));
   }, []);
 
@@ -393,7 +500,14 @@ export function useTelemetrySession(customTransport?: SerialTransport) {
     selectedElapsedSec,
     globalSafety,
     isSerialSupported: transportRef.current.isSupported,
+    availablePorts,
+    isPortPickerOpen,
+    isRefreshingPorts,
+    autoSavePath,
     connect,
+    connectToPort,
+    refreshPorts,
+    closePortPicker: () => setIsPortPickerOpen(false),
     disconnect,
     selectNode,
     saveWorkerProfile,

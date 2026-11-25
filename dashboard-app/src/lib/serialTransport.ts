@@ -1,4 +1,6 @@
 import type { SerialTransport } from '../types/telemetry';
+import { isTauriRuntime } from './runtime';
+import { TauriSerialTransport } from './tauriSerialTransport';
 
 interface MinimalSerialPort {
   readable: ReadableStream<BufferSource> | null;
@@ -131,4 +133,8 @@ export class WebSerialTransport implements SerialTransport {
     }
     this.readableClosed = null;
   }
+}
+
+export function createDefaultSerialTransport(): SerialTransport {
+  return isTauriRuntime() ? new TauriSerialTransport() : new WebSerialTransport();
 }
