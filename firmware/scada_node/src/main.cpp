@@ -84,15 +84,19 @@ void vSensorTask(void* pvParameters) {
 void vLoRaTask(void* pvParameters) {
   TelemetryPacket currentPacket;
   TickType_t lastTxTick = xTaskGetTickCount();
+  // Anti-collision jitter agar 2+ node yang menyala bersamaan tidak tabrakan berulang
+  uint32_t jitterMs = esp_random() % 181;
 
   for (;;) {
     if (xQueuePeek(telemetryQueue, &currentPacket, 0) == pdTRUE) {
       bool isEmergency = (currentPacket.passState == 2 || currentPacket.passState == 3);
-      TickType_t intervalTicks = pdMS_TO_TICKS(isEmergency ? LORA_SOS_INTERVAL_MS : LORA_TX_INTERVAL_MS);
+      uint32_t baseIntervalMs = isEmergency ? LORA_SOS_INTERVAL_MS : LORA_TX_INTERVAL_MS;
+      TickType_t intervalTicks = pdMS_TO_TICKS(baseIntervalMs + jitterMs);
       TickType_t nowTick = xTaskGetTickCount();
 
       if ((nowTick - lastTxTick) >= intervalTicks) {
         lastTxTick = nowTick;
+        jitterMs = isEmergency ? (esp_random() % 81) : (esp_random() % 181);
 
         LoRa.beginPacket();
         LoRa.write(reinterpret_cast<uint8_t*>(&currentPacket), sizeof(TelemetryPacket));
