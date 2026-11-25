@@ -88,6 +88,8 @@ flowchart LR
 | **Aktuator & Tombol** | Buzzer (+) | **GPIO 25** | Alarm PWM Tone |
 | | Tombol SOS | **GPIO 27** | Internal PULLUP, trigger ke GND |
 
+> **Wiring ESP32 Base Station (Receiver):** Menggunakan pin SPI LoRa Ra-02 yang identik (`SCK 18`, `MISO 19`, `MOSI 23`, `NSS 5`, `RESET 14`, `DIO0 2`, `VCC 3V3`, `GND`) tanpa sensor I2C, buzzer, maupun tombol SOS, lalu dihubungkan ke laptop melalui kabel USB data.
+
 ---
 
 ## 4. Struktur Repositori
@@ -134,29 +136,40 @@ flowchart LR
 
 ### A. Upload Firmware
 
-1. Buka Arduino IDE atau PlatformIO.
+1. Buka **Arduino IDE** (dengan paket board `esp32` by Espressif terpasang) atau **PlatformIO**, dan pastikan driver USB-to-Serial (**CP210x** atau **CH340**) sesuai board ESP32 sudah terpasang.
 2. Pastikan library berikut terpasang:
    * `LoRa` by Sandeep Mistry
    * `SparkFun MAX3010x Pulse and Proximity Sensor Library`
    * `Adafruit MCP9808 Library`
    * `Adafruit LSM6DS` (atau library IMU terkait)
-3. **Untuk Wearable Node**:
-   * Buka sketsa utama [`firmware/scada_node/scada_node.ino`](firmware/scada_node/scada_node.ino) (atau [`firmware/tests/05_multi_sensor_fusion/05_multi_sensor_fusion.ino`](firmware/tests/05_multi_sensor_fusion/05_multi_sensor_fusion.ino) untuk uji modular).
-   * Pilih Board: **DOIT ESP32 DEVKIT V1**.
-   * Upload ke ESP32 Transmitter.
+3. **Untuk Wearable Node (Transmitter)**:
+   * Buka sketsa utama [`firmware/scada_node/scada_node.ino`](firmware/scada_node/scada_node.ino).
+   * Pilih Board: **DOIT ESP32 DEVKIT V1**, lalu upload ke ESP32 Transmitter.
 4. **Untuk Base Station (Receiver)**:
-   * Buka [`firmware/scada_base_station/scada_base_station.ino`](firmware/scada_base_station/scada_base_station.ino) (atau [`firmware/tests/06_radio_lora/06_radio_lora_rx/06_radio_lora_rx.ino`](firmware/tests/06_radio_lora/06_radio_lora_rx/06_radio_lora_rx.ino) untuk uji radio).
-   * Upload ke ESP32 Receiver.
+   * Buka sketsa utama [`firmware/scada_base_station/scada_base_station.ino`](firmware/scada_base_station/scada_base_station.ino).
+   * Pilih Board: **DOIT ESP32 DEVKIT V1**, lalu upload ke ESP32 Receiver.
+5. **Catatan Pasangan Uji Modular (Opsional)**:
+   * Jika memakai sketsa uji di `firmware/tests/`, pasangkan [`05_multi_sensor_fusion.ino`](firmware/tests/05_multi_sensor_fusion/05_multi_sensor_fusion.ino) (TX) dengan [`06_radio_lora_rx.ino`](firmware/tests/06_radio_lora/06_radio_lora_rx/06_radio_lora_rx.ino) (RX).
+   * **Jangan mencampur** sketsa utama (paket biner 8-byte $\rightarrow$ JSON) dengan sketsa `tests/` (paket teks polos). Dashboard mendukung kedua format selama TX dan RX sepasang.
 
 ---
 
 ### B. Menjalankan Monitoring
 
 #### Opsi 1: Web Dashboard (Rekomendasi)
-1. Buka file `dashboard/index.html` langsung di Google Chrome atau Microsoft Edge (berjalan 100% *offline* termasuk via `file:///`).
-2. Klik tombol **Connect Receiver** di pojok kanan atas lalu pilih port COM ESP32 Base Station.
-3. Data telemetri, grafik detak jantung, suhu, mPSI, status alarm, serta badge **AI Trajectory** (`KALIBRASI` $\rightarrow$ `NORMAL REST` / `ACTIVE STRAIN` / `RECOVERY` setelah 10 sampel awal) tampil secara *real-time*.
-4. Untuk pratinjau UI tanpa perangkat terhubung, buka `dashboard/index.html?demo=kalibrasi` (opsi lain: `rest`, `strain`, `recovery`).
+Gunakan **Google Chrome** atau **Microsoft Edge** (Web Serial API, `115200 baud`).
+
+1. Jalankan server lokal ringan dari folder `dashboard/` agar browser mengizinkan Web Serial API (*Secure Context*):
+   ```bash
+   cd dashboard
+   python -m http.server 8000
+   ```
+   Lalu buka `http://localhost:8000` di Chrome atau Edge. *(Membuka `dashboard/index.html` langsung via `file:///` tetap berjalan 100% offline untuk UI, AI, dan pratinjau demo, tetapi sebagian versi Chrome/Edge membatasi akses port serial di `file:///`.)*
+2. Hubungkan **ESP32 Base Station** ke laptop melalui kabel USB dan nyalakan **ESP32 Wearable Node**.
+3. Pastikan **Serial Monitor Arduino IDE** maupun `scripts/receiver.py` sudah **ditutup** agar port serial tidak terkunci.
+4. Klik tombol **Hubungkan USB LoRa** di pojok kanan atas, pilih port serial ESP32 (`COMx` di Windows, `/dev/ttyUSB*` di Linux, atau `/dev/cu.usbserial-*` di macOS), lalu klik **Connect**.
+5. Setelah status berubah menjadi `TERHUBUNG (115200 BAUD)` dan paket LoRa masuk, telemetri vital, grafik 60 detik, log tabel, status alarm (tekan `Esc` untuk membisukan sirene `SOS`), serta badge **AI TRAJECTORY** (`KALIBRASI` $\rightarrow$ `NORMAL REST` / `ACTIVE STRAIN` / `RECOVERY` setelah 10 sampel awal; baseline dari 20 sampel valid pertama) akan tampil secara *real-time*.
+6. Untuk pratinjau UI tanpa perangkat terhubung, buka `http://localhost:8000/?demo=kalibrasi` atau `dashboard/index.html?demo=kalibrasi` (opsi lain: `rest`, `strain`, `recovery`).
 
 #### Opsi 2: Python Serial Logger (Pengujian Lapangan)
 Untuk mencatat sinyal LoRa (RSSI, SNR, packet loss) langsung ke file CSV:
@@ -164,7 +177,7 @@ Untuk mencatat sinyal LoRa (RSSI, SNR, packet loss) langsung ke file CSV:
 # Pastikan pyserial terpasang
 pip install pyserial
 
-# Jalankan logger (otomatis mendeteksi port COM)
+# Jalankan logger (otomatis mendeteksi port serial)
 python scripts/receiver.py
 ```
 
@@ -174,6 +187,12 @@ python scripts/receiver.py
 ```bash
 python ml/train_fatigue_mlp.py
 ```
+
+### D. Troubleshooting Singkat
+* **Port serial tidak muncul di popup browser:** Pastikan menggunakan kabel USB data (bukan kabel *charge-only*) dan driver **CP210x / CH340** sudah terpasang (cek Device Manager di Windows atau `ls /dev/tty*` di Linux/macOS).
+* **Error `Failed to open serial port`:** Port sedang dipakai aplikasi lain. Tutup Serial Monitor Arduino IDE, terminal VS Code, atau `scripts/receiver.py`, lalu hubungkan ulang.
+* **Web Serial tidak didukung atau diblokir:** Pastikan menggunakan Chrome/Edge dan mengakses dashboard lewat `http://localhost:8000`, bukan `file:///`.
+* **Terhubung tetapi status tetap `MENUNGGU...`:** Buka Serial Monitor Arduino IDE pada Base Station (`115200 baud`) lalu tekan tombol EN/Reset ESP32. Pastikan muncul `{"status":"ready","role":"base_station","freq":"433MHz"}` (bukan `LoRa Init Failed`). Jika gagal inisialisasi, cek ulang kabel SPI dan suplai `3V3`; pastikan juga antena terpasang dan pasangan firmware TX-RX sesuai. Tutup kembali Serial Monitor sebelum menghubungkan dashboard.
 
 ---
 

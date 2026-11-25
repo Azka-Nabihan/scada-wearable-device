@@ -38,8 +38,15 @@ dashboard/screenshot_*.png
 *.log
 .env
 
-# Local Agent Instructions
+# Local Agent Instructions & Skills
 AGENTS.md
+.agents/
+skills-lock.json
+
+# Frontend Vite + React Build & Dependencies
+node_modules/
+dashboard-app/dist/
+dashboard-app/.vite/
 
 # Machine Learning Datasets & Reference PDFs (Eksklusif Lokal)
 ml/data/
