@@ -1,8 +1,8 @@
 ---
 title: Log Implementasi AI SCaDA (Living Document)
 status: completed
-stage: Tahap 1–4 Selesai
-updated: 2026-11-23
+stage: Tahap 1–5 Selesai
+updated: 2026-11-26
 tags:
   - scada
   - machine-learning
@@ -23,6 +23,7 @@ Dokumen ini mencatat seluruh progres teknis, hasil eksperimen, iterasi perbaikan
 | **Tahap 2** | Integrasi engine inferensi MLP ke `dashboard/app.js` & uji paritas Python vs JS | **Selesai** | `dashboard/ml_engine.js`, `dashboard/app.js` |
 | **Tahap 3** | Tampilan badge **AI Trajectory** & *confidence %* di UI Dashboard + *recursive visual audit* | **Selesai** | `dashboard/index.html`, `dashboard/style.css` |
 | **Tahap 4** | Penyelarasan akhir dokumentasi & kebersihan repo untuk laporan/sidang | **Selesai** | `README.md`, `.gitignore` |
+| **Tahap 5** | Migrasi *single-source-of-truth* ke `dashboard-app/` (Vite + React + Tauri v2) dengan isolasi *baseline* multi-personel & sesi 30+ menit | **Selesai** | `dashboard-app/src/lib/aiEngine.ts`, `sessionEngine.ts`, `aiEngine.test.ts`, `multiNodeState.test.ts` |
 
 ---
 
@@ -102,6 +103,14 @@ Dokumen ini mencatat seluruh progres teknis, hasil eksperimen, iterasi perbaikan
 ## Tahap 4 — Dokumentasi Akhir & Kebersihan Repo (`2026-11-23`)
 - **[README.md](file:///c:/Grimoire/Despro/README.md):** Menambahkan dokumentasi Lapis 2 AI (`MLP 11 -> 32 -> 16 -> 3`, offline di browser), memperbarui struktur direktori (`dashboard/`, `firmware/`, `ml/`), menyelaraskan panduan Quickstart `.ino` & mode pratinjau `?demo=`, serta melengkapi 5 referensi jurnal dan menghapus tautan `LICENSE` yang sudah tidak ada.
 - **[.gitignore](file:///c:/Grimoire/Despro/.gitignore):** Menambahkan `ml/papers/` bersama `ml/data/` agar 5 PDF paper referensi (~10,7 MB) dan dataset mentah tetap eksklusif lokal.
+
+---
+
+## Tahap 5 — Integrasi Multi-Personel & Aplikasi Desktop Tauri v2 (`2026-11-25`)
+- **Single Source of Truth (`@shared-ml`):** [dashboard-app/src/lib/aiEngine.ts](file:///c:/Grimoire/Despro/dashboard-app/src/lib/aiEngine.ts) mengimpor langsung [dashboard/ml_engine.js](file:///c:/Grimoire/Despro/dashboard/ml_engine.js) dan [dashboard/model_weights.json](file:///c:/Grimoire/Despro/dashboard/model_weights.json) tanpa menyalin bobot.
+- **Isolasi *Online Baseline* Per Personel:** [dashboard-app/src/lib/sessionEngine.ts](file:///c:/Grimoire/Despro/dashboard-app/src/lib/sessionEngine.ts) mempartisi `aiBaseline` (`maxSamples: 20`), buffer riwayat (`1.800` titik / ~45 menit untuk grafik `1m | 5m | 15m | 30m`), dan status prediksi per `nodeId` sementara `extractWindowFeatures()` tetap otomatis memfilter *window* 60 detik terakhir berdasarkan `tsMs`.
+- **Lokalisasi Label UI:** Label antarmuka pada [PsiHeroCard.tsx](file:///c:/Grimoire/Despro/dashboard-app/src/components/PsiHeroCard.tsx) disederhanakan menjadi **TREN KONDISI FISIK** (`ISTIRAHAT NORMAL`, `BEBAN AKTIF`, `PEMULIHAN`).
+- **Verifikasi Otomatis (`Vitest`):** `11/11` unit test lulus, mencakup paritas `parity_samples` `model_weights.json` (toleransi `< 1e-4`), isolasi multi-node (`NORMAL_REST` vs `ACTIVE_STRAIN` vs `RECOVERY`), serta kompilasi penuh di bundel Tauri v2 (`npm run tauri:build`).
 
 ---
 

@@ -1,19 +1,19 @@
 # SCaDA Command Center — Design Specification (`DESIGN.md`)
 
-Dokumen rancangan antarmuka untuk revamp frontend SCaDA Command Center (**target stack: Vite + React**, dengan arsitektur siap dibungkus ke **Tauri** untuk aplikasi desktop native) berdasarkan palet referensi pengguna (`#FDFDFF`, `#F42902`, `#B3FD00`) dan aturan kualitas visual `antislop-ui`.
+Dokumen rancangan antarmuka untuk SCaDA Command Center (**stack terimplementasi: Vite + React + TypeScript + Tailwind CSS v4 + Tauri v2** di `dashboard-app/`) berdasarkan palet referensi pengguna (`#FDFDFF`, `#F42902`, `#B3FD00`) dan aturan kualitas visual `antislop-ui`.
 
 ---
 
 ## 1. Tujuan Layar & Keputusan Utama Operator (C-3, R-20)
 
 Layar ini bukan dashboard admin generik. Satu keputusan utama yang dibuat operator posko dalam < 3 detik:
-> **"Apakah pekerja saat ini dalam kondisi darurat (SOS / kolaps / hipoksia), sedang menuju kelelahan panas kritis, atau aman beroperasi?"**
+> **"Apakah ada personel yang sedang dalam kondisi darurat (SOS / kolaps / hipoksia), sedang menuju kelelahan panas kritis, atau seluruh tim aman beroperasi?"**
 
 Hierarki visual disusun langsung mengikuti urutan keputusan tersebut:
-1. **Lapisan 1 — Status Darurat & Tautan Radio:** Apakah ada `SOS` / `PRE-ALARM` aktif, dan apakah sinyal LoRa masih hidup (`LIVE` vs `LOST`)?
-2. **Lapisan 2 — Indeks Komposit Utama (`mPSI` + `AI Trajectory`):** Ringkasan beban fisiologis (0–10) beserta lintasan AI (`NORMAL REST` / `ACTIVE STRAIN` / `RECOVERY`) sebagai kartu hero yang lebih dominan dibanding sensor mentah.
-3. **Lapisan 3 — Parameter Vital Pendukung (`HR`, `SpO2`, `Suhu Kulit`):** Tiga kartu pembacaan sensor mentah yang solid, rapat, dan mudah dipindai.
-4. **Lapisan 4 — Tren 60 Detik & Log Transmisi:** Grafik garis untuk melihat arah perubahan (naik vs pulih) dan tabel riwayat dengan ekspor CSV.
+1. **Lapisan 1 — Status Darurat Global & Daftar Personel (`WorkerRosterStrip`):** Agregasi `SOS` / `TERPUTUS` / `PRE-ALARM` / `WASPADA` lintas seluruh personel beserta pemilih personel & tombol **Tambah Personel**.
+2. **Lapisan 2 — Indeks Komposit Utama (`BEBAN FISIOLOGIS (mPSI)` + `TREN KONDISI FISIK`):** Ringkasan beban fisiologis (0–10) beserta prediksi tren kondisi fisik (`ISTIRAHAT NORMAL` / `BEBAN AKTIF` / `PEMULIHAN`) sebagai kartu hero tanpa ikon hias.
+3. **Lapisan 3 — Parameter Vital Pendukung (`HR`, `SpO2`, `Suhu Kulit`):** Tiga kartu pembacaan sensor mentah yang solid dengan ikon SVG mini `14px` redup di samping judul.
+4. **Lapisan 4 — Tren Multi-Rentang (`1m | 5m | 15m | 30m`) & Log Transmisi:** Grafik garis dengan sumbu ganda (`HR` kiri, `mPSI` kanan) dan tabel riwayat berfilter (`Personel Ini` / `Semua`) dengan ekspor CSV & *auto-save* desktop.
 
 ---
 
@@ -59,12 +59,12 @@ Agar palet referensi tidak menyilaukan mata dan tetap mempertahankan semantik ke
 
 ### Matriks Perubahan Warna per Kondisi Sistem
 
-| Kondisi | Banner Atas | Kartu `mPSI` | Badge `AI Trajectory` | Aksi Primer |
+| Kondisi | Banner Atas | Kartu `BEBAN FISIOLOGIS (mPSI)` | Badge `TREN KONDISI FISIK` | Aksi Primer |
 | :--- | :--- | :--- | :--- | :--- |
 | **Disconnected** | Netral `#FDFDFF`, border `#E2E5EC`, teks `#475569` | Solid `#FDFDFF`, nilai `--` | `MENUNGGU` (`#F1F5F9` / `#475569`) | Tombol `#B3FD00` + teks `#0F172A` (**Hubungkan USB LoRa**) |
-| **Normal (`SAFE`)** | Strip tenang `#FDFDFF`, strip status `#B3FD00` + teks `#0F172A` | Solid `#FDFDFF`, bar `#059669` | `NORMAL REST` (`#B3FD00` / `#0F172A`) atau `RECOVERY` (`#ECFDF5` / `#047857`) | Tombol **Putuskan** (`#F1F5F9` / `#0F172A`) |
-| **Waspada (`PRE` / `WARN`)** | Tint amber `rgba(217,119,6,0.12)`, border `#D97706` | Border `#D97706`, bar `#D97706` | `ACTIVE STRAIN` (`#FEF3C7` / `#B45309`) | Fokus pemantauan operator |
-| **Darurat (`SOS` / `CRIT`)** | **Glass elevated `#F42902`** (`rgba(244,41,2,0.92)` + `blur(12px)`), teks `#FDFDFF`, 1 glow fokus | Border 2px `#F42902`, tint `rgba(244,41,2,0.06)`, bar `#F42902` | Tetap tampil sebagai konteks sekunder (Lapis 1 `SOS` selalu menang) | Tombol `#FDFDFF` + teks `#F42902` (**Akui / Bisukan Sirene (Esc)**) |
+| **Normal (`SAFE`)** | Strip tenang `#FDFDFF`, ikon `#B3FD00` + teks `#0F172A` | Solid `#FDFDFF`, bar `#059669` | `ISTIRAHAT NORMAL` (`#B3FD00` / `#0F172A`) atau `PEMULIHAN` (`#ECFDF5` / `#059669`) | Tombol **Putuskan** (`#FDFDFF` / `#0F172A`) |
+| **Waspada (`PRE` / `WARN`)** | Tint amber `bg-amber-50`, border `#D97706` | Border `#D97706`, bar `#D97706` | `BEBAN AKTIF` (`#FEF3C7` / `#B45309`) | Tombol cepat **Lihat #N** bila terjadi pada personel lain |
+| **Darurat (`SOS` / `CRIT`)** | **Glass elevated `#F42902`** (`rgba(244,41,2,0.92)` + `blur(12px)`), teks `#FDFDFF`, 1 glow fokus | Border 2px `#F42902`, tint `rgba(244,41,2,0.06)`, bar `#F42902` | Tetap tampil sebagai konteks sekunder (Lapis 1 `SOS` selalu menang) | Tombol **Lihat Personel #N** (`#B3FD00`) + **Akui & Bisukan Sirene (Esc)** (`#FDFDFF` / `#F42902`) |
 
 ---
 
@@ -84,7 +84,7 @@ Agar palet referensi tidak menyilaukan mata dan tetap mempertahankan semantik ke
   - Shadow hanya pada Sticky Header (saat scroll) dan Banner `SOS` aktif.
   - Glow (`box-shadow` berwarna) **dilarang** pada kondisi normal; maksimal 1 elemen saat kondisi `SOS` aktif untuk menarik perhatian segera.
 - **Ikonografi & Anti-Emoji (R-04):**
-  - Seluruh emoji di UI saat ini (`🔌`, `🛡️`, `🔕`, `📥`) dihapus dan diganti **SVG inline 16px/20px** yang relevan (konektor USB, perisai/peringatan, ikon suara mati, unduh) atau teks langsung.
+  - Seluruh emoji dihapus dan diganti **SVG inline kustom** (`strokeWidth={1.8}`) di `Icons.tsx`: ikon aksi/status (`16px`/`20px`) serta **3 ikon mini `14px` redup** khusus pada 3 kartu sensor (`PulseIcon`, `OxygenDropletIcon`, `ThermometerIcon`), sementara kartu hero `BEBAN FISIOLOGIS (mPSI)` tetap bebas ikon agar hierarki asimetris terjaga.
 - **Status Dot & Motion (R-19, R-31):**
   - Titik status hanya pada indikator koneksi Serial/LoRa (status nyata). Tidak ada animasi pulse berulang di kondisi normal. Transisi cepat (`150ms ease`) hanya untuk perubahan state kartu/tombol; efek penekanan visual hanya saat `SOS` aktif (dengan dukungan `prefers-reduced-motion`).
 
@@ -94,19 +94,22 @@ Agar palet referensi tidak menyilaukan mata dan tetap mempertahankan semantik ke
 
 Menghindari pola "4 kartu identik sejajar" dengan membedakan bobot visual berdasarkan prioritas keputusan:
 
-1. **Sticky Glass Header:**
-   - Kiri: Marka `SCaDA` (aksen strip/dot `#F42902` kecil) + judul ringkas `Command Center Telemetri`.
-   - Tengah: Strip status tautan radio solid-compact (`NODE`, `TAUTAN`, `RSSI`, `SNR`, `PAKET`, `TERAKHIR`).
+1. **Sticky Glass Header (`sm:sticky` agar tidak menyita ruang di mobile `< 640px`):**
+   - Kiri: Marka strip `#F42902` + `SCaDA POSKO` + pill status link + judul `Command Center Telemetri & Distress Monitor`.
+   - Tengah: Strip tautan radio solid-compact (`NODE`, `RSSI`, `SNR`, `PAKET`, `TERAKHIR`).
    - Kanan: Tombol primer `#B3FD00` (**Hubungkan USB LoRa**) + tombol sekunder (**Putuskan**).
-2. **Banner Status Keselamatan (Full Width):**
-   - Kondisi Normal: Strip tenang dan ringkas (`STATUS: NORMAL`) tanpa menyita tinggi layar berlebih.
-   - Kondisi `PRE-ALARM` / `SOS`: Mengembang menjadi panel kaca-elevated beraksen `#D97706` / `#F42902` lengkap dengan tombol **Akui / Bisukan Sirene (Esc)**.
-3. **Grid Metrik Asimetris (Hero + 3 Sensor Pendukung):**
-   - **Kolom Kiri (Lebar ~42%, Hero Card):** **Beban Fisiologis (`mPSI`) + Lapis 2 AI (`AI Trajectory`)** — menampilkan skor besar `0.0–10.0`, progress bar bersegmen ambang (`3.0` dan `6.5`), serta blok AI Trajectory (`KALIBRASI` / `NORMAL REST` / `ACTIVE STRAIN` / `RECOVERY` + confidence).
-   - **Kolom Kanan (Lebar ~58%, 3 Kartu Sensor):** Grid 3 kolom (atau 3 baris rapat di layar kecil) untuk **Denyut Jantung (BPM)**, **Saturasi Oksigen (%)**, dan **Suhu Kulit (°C)** dengan indikator batas aman eksplisit.
-4. **Analitik & Log (2 Kolom Proporsional 55% / 45%):**
-   - **Kiri — Grafik Canvas 60 Detik:** Judul berbasis keputusan (*"Arah Beban Kerja: HR & mPSI (60 Detik Terakhir)"*), garis ambang horizontal `mPSI 3.0` dan `6.5` yang jelas, kurva kontras tinggi di atas latar `#FDFDFF` (`#0F172A` / `#2563EB` untuk HR, `#F42902` putus-putus untuk mPSI).
-   - **Kanan — Log Transmisi:** Tabel solid dengan kolom keputusan di awal (`Waktu`, `Alarm`, `mPSI`, `HR`, `SpO2`, `Suhu`, `Gerak`, `RSSI`) + tombol **Unduh CSV** dan **Bersihkan**.
+2. **Banner Status Keselamatan Global (Full Width):**
+   - Mengagregasi kondisi lintas semua personel (`SOS` > `TERPUTUS` > `KRITIS` > `PRE-ALARM` > `WASPADA` > `NORMAL`).
+   - Kondisi `SOS` menggunakan panel kaca-elevated `#F42902` lengkap dengan tombol **Lihat Personel #N** (jika sedang memantau pekerja lain) dan **Akui & Bisukan Sirene (Esc)**.
+3. **Strip Daftar Personel (`WorkerRosterStrip`) & Dialog Native (`<dialog>`):**
+   - Kartu pemilih kompak per pekerja (`#nodeId`, nama, status `LIVE`/`WASPADA`/`SOS`/`TERPUTUS`/`SIAGA`, `mPSI`, `HR`) + tombol **Edit** dan **Tambah Personel** (`WorkerFormDialog`).
+   - Pada runtime desktop Tauri, tombol hubungkan membuka `PortPickerDialog` (`<dialog>` native) jika 0 atau >1 port ESP32 terdeteksi.
+4. **Grid Metrik Asimetris (5/7 Kolom: Hero `mPSI` + 3 Sensor Pendukung):**
+   - **Kolom Kiri (Hero Card):** **`BEBAN FISIOLOGIS (mPSI)`** — skor besar `0.0–10.0`, progress bar bersegmen ambang (`3.0` dan `6.5`), serta baris **`TREN KONDISI FISIK`** (`KALIBRASI` / `ISTIRAHAT NORMAL` / `BEBAN AKTIF` / `PEMULIHAN` + confidence).
+   - **Kolom Kanan (3 Kartu Sensor):** Grid 3 kolom untuk **Denyut Jantung (BPM)**, **Saturasi Oksigen (%)**, dan **Suhu Kulit (°C)** dengan ikon SVG mini `14px` dan batas aman eksplisit.
+5. **Analitik & Log (2 Kolom Proporsional 50% / 50%):**
+   - **Kiri — Grafik Canvas Multi-Rentang (`1m | 5m | 15m | 30m`):** Sumbu kiri HR (`40–180 BPM`), sumbu kanan `mPSI` (`0.0`, `3.0`, `6.5`, `10`), kurva HR `#0F172A` solid, kurva `mPSI` putus-putus dengan warna dinamis sesuai ambang (`#059669` / `#D97706` / `#F42902`), dan timestamp sumbu X sejajar dengan awal/akhir kurva.
+   - **Kanan — Log Transmisi:** Tabel solid dengan filter **Personel Ini / Semua**, kolom keputusan di awal (`Waktu`, `[Node]`, `Alarm`, `mPSI`, `HR`, `SpO2`, `Suhu`, `Gerak`, `RSSI`, `Pkt`), default 500 baris + **Tampilkan Semua** (hingga 20.000 baris sesi), serta tombol **Unduh CSV** dan **Bersihkan**.
 
 ---
 
@@ -118,11 +121,11 @@ Menghindari pola "4 kartu identik sejajar" dengan membedakan bobot visual berdas
 
 ---
 
-## 7. Invarian Teknis & Kesiapan Vite + React -> Tauri
+## 7. Invarian Teknis & Arsitektur Dual-Runtime (Web + Tauri v2)
 
-- **Arsitektur Frontend (Vite + React) & Masa Depan Tauri:**
-  - Pisahkan *transport layer* (`SerialTransport` — Web Serial API di browser vs `serialport` IPC di Tauri nanti) dari komponen UI React agar saat dibungkus Tauri tidak perlu menulis ulang antarmuka.
-  - Gunakan ulang mesin inferensi [ml_engine.js](ml_engine.js) dan bobot [model_weights.json](model_weights.json) secara langsung (sudah UMD/ES-friendly dan 100% offline).
-- **100% Bebas Ketergantungan Jaringan Saat Runtime:** Nol CDN font atau ikon eksternal (semua ikon berupa komponen SVG inline, font sistem / lokal dibundel oleh Vite).
-- **Mode Pratinjau & Pengujian:** Pertahankan mode `?demo=kalibrasi|rest|strain|recovery` agar UI dapat diverifikasi tanpa hardware terhubung.
-- **Aksesibilitas & Responsif (R-03, C-4):** Fokus keyboard terlihat jelas, shortcut `Esc` untuk membisukan sirene `SOS` tetap aktif, target sentuh tombol >= 40px, dan tata letak turun rapi ke 1 kolom pada layar sempit.
+- **Dual-Runtime dari Satu Codebase:**
+  - *Transport layer* (`SerialTransport`) otomatis memakai `TauriSerialTransport` (`serialport v4` Rust IPC) saat berjalan sebagai aplikasi desktop Tauri dan `WebSerialTransport` (`navigator.serial`) saat berjalan di browser Chrome/Edge.
+  - Menggunakan ulang [ml_engine.js](ml_engine.js) dan [model_weights.json](model_weights.json) secara langsung via alias `@shared-ml` (100% offline, tanpa duplikasi bobot).
+- **100% Bebas Ketergantungan Jaringan Saat Runtime:** Nol CDN font atau ikon eksternal (font **Barlow** & **IBM Plex Mono** dibundel lokal via `@fontsource`, seluruh ikon berupa SVG inline).
+- **Mode Pratinjau & Pengujian:** Mendukung `?demo=kalibrasi|rest|strain|recovery|sos|lost|multi|multi-sos` serta `window.ingestTelemetryLine()` / `window.getTelemetryState()`.
+- **Aksesibilitas & Responsif (R-03, C-4):** Fokus keyboard terlihat jelas, shortcut `Esc` untuk membisukan sirene `SOS` aktif, target sentuh tombol >= 40px, dan tata letak turun rapi ke 1 kolom pada layar sempit tanpa overflow horizontal.
