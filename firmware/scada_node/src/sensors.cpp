@@ -19,6 +19,7 @@ static bool imuOk      = false;
 static float bpmVal          = 0.0f;
 static float spo2Val         = 0.0f;
 static float piVal           = 0.0f;
+static uint32_t lastIr       = 0;
 static bool fingerDetected   = false;
 static bool signalQualityOk  = false;
 
@@ -35,8 +36,10 @@ static byte rateSpot = 0;
 static byte rateCount = 0;
 
 // --- Temperature & Motion State ---
-static float skinTemp = 0.0f;
-static bool isMoving  = true;
+static float skinTemp        = 0.0f;
+static float lastGyroRate    = 0.0f;
+static float lastAccelMag    = 0.0f;
+static bool isMoving         = true;
 static unsigned long lastRescanTime = 0;
 
 static void writeI2C(uint8_t devAddr, uint8_t regAddr, uint8_t val) {
@@ -50,7 +53,7 @@ static bool initMAX30102() {
   Wire.beginTransmission(I2C_ADDR_MAX30102);
   if (Wire.endTransmission() != 0) {
     max30102Ok = false;
-    Serial.println("[MAX30102] TIDAK TERDETEKSI di 0x57.");
+    lastIr = 0;
     return false;
   }
 
@@ -66,7 +69,6 @@ static bool initMAX30102() {
   writeI2C(I2C_ADDR_MAX30102, 0x0D, 0x24); // IR LED ~7.2 mA
 
   max30102Ok = true;
-  Serial.println("[MAX30102] Siap di 0x57.");
   return true;
 }
 
@@ -81,7 +83,6 @@ static bool scanAndInitMCP9808() {
         if (mfgId == 0x0054) {
           mcpAddr = addr;
           mcp9808Ok = true;
-          Serial.printf("[MCP9808] Siap di 0x%02X.\n", addr);
           return true;
         }
       }
@@ -93,10 +94,10 @@ static bool scanAndInitMCP9808() {
   if (Wire.endTransmission() == 0) {
     mcpAddr = I2C_ADDR_MAX30205;
     mcp9808Ok = true;
-    Serial.println("[SUHU] MAX30205 siap di 0x48.");
     return true;
   }
 
+  mcpAddr = 0;
   mcp9808Ok = false;
   return false;
 }
@@ -119,7 +120,6 @@ static bool scanAndInitIMU() {
         writeI2C(addr, 0x41, 0x03); // Range Accel +-2g
         writeI2C(addr, 0x43, 0x00); // Range Gyro +-2000 dps
         imuOk = true;
-        Serial.printf("[IMU] BMI160 siap di 0x%02X.\n", addr);
         return true;
       }
     }
@@ -138,24 +138,97 @@ static bool scanAndInitIMU() {
         writeI2C(addr, 0x10, 0x40); // Accel 104 Hz, +-2g
         writeI2C(addr, 0x11, 0x4C); // Gyro 104 Hz, 2000 dps
         imuOk = true;
-        Serial.printf("[IMU] LSM6DS3 siap di 0x%02X (ID: 0x%02X).\n", addr, id);
         return true;
       }
     }
   }
 
+  imuAddr = 0;
+  imuType = 0;
   imuOk = false;
   return false;
 }
 
+static void printI2CScanLine() {
+  uint8_t count = 0;
+  char buf[96];
+  size_t pos = 0;
+  for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      count++;
+      if (pos + 6 < sizeof(buf)) {
+        pos += snprintf(buf + pos, sizeof(buf) - pos, "0x%02X ", addr);
+      }
+    }
+  }
+  if (count == 0) {
+    Serial.printf("  I2C Bus  : KOSONG! (cek SDA=GPIO%d, SCL=GPIO%d, 3V3, GND)\n",
+                  PIN_I2C_SDA, PIN_I2C_SCL);
+  } else {
+    Serial.printf("  I2C Bus  : %u device ditemukan -> %s\n", count, buf);
+  }
+}
+
+void printSensorDiagnostics() {
+  Serial.println("---------- [DEBUG SENSOR SCaDA NODE] ----------");
+
+  // Scan I2C penuh bila ada sensor yang belum terdeteksi agar alamat asli langsung terlihat
+  if (!max30102Ok || !mcp9808Ok || !imuOk) {
+    printI2CScanLine();
+  }
+
+  // 1. MAX30102
+  if (max30102Ok) {
+    Serial.printf("  MAX30102 : OK @0x%02X | IR=%lu Jari=%s PI=%.2f%% HR=%.0f SpO2=%.0f%%\n",
+                  I2C_ADDR_MAX30102,
+                  (unsigned long)lastIr,
+                  fingerDetected ? "YA" : "TIDAK",
+                  piVal,
+                  bpmVal,
+                  spo2Val);
+  } else {
+    Serial.println("  MAX30102 : FAIL (tidak merespons di 0x57)");
+  }
+
+  // 2. Suhu (MCP9808 / MAX30205)
+  if (mcp9808Ok) {
+    const char* tempName = (mcpAddr == I2C_ADDR_MAX30205) ? "MAX30205" : "MCP9808";
+    Serial.printf("  SUHU     : OK (%s @0x%02X) | Temp=%.2f C\n", tempName, mcpAddr, skinTemp);
+  } else {
+    Serial.println("  SUHU     : FAIL (tidak ada MCP9808 0x18-0x1F / MAX30205 0x48)");
+  }
+
+  // 3. IMU (BMI160 / LSM6DS3)
+  if (imuOk) {
+    const char* imuName = (imuType == 1) ? "BMI160" : "LSM6DS3";
+    Serial.printf("  IMU      : OK (%s @0x%02X) | Gyro=%.1fdps Acc=%.2fg Gerak=%s\n",
+                  imuName,
+                  imuAddr,
+                  lastGyroRate,
+                  lastAccelMag,
+                  isMoving ? "YA" : "TIDAK");
+  } else {
+    Serial.println("  IMU      : FAIL (tidak ada BMI160 0x68-69 / LSM6DS3 0x6A-6B; cek CS->3V3)");
+  }
+
+  // 4. Tombol SOS fisik
+  bool sosPressed = (digitalRead(PIN_SOS_BUTTON) == LOW);
+  Serial.printf("  SOS BTN  : %s (GPIO%d=%s)\n",
+                sosPressed ? "DITEKAN!" : "IDLE",
+                PIN_SOS_BUTTON,
+                sosPressed ? "LOW" : "HIGH");
+
+  Serial.println("-----------------------------------------------");
+}
+
 void initSensors() {
   initMAX30102();
-  if (!scanAndInitMCP9808()) {
-    Serial.println("[SUHU] Belum terdeteksi di 0x18-0x1F atau 0x48.");
-  }
-  if (!scanAndInitIMU()) {
-    Serial.println("[IMU] Belum terdeteksi di 0x68-0x6B.");
-  }
+  scanAndInitMCP9808();
+  scanAndInitIMU();
+#if DEBUG_SENSORS
+  printSensorDiagnostics();
+#endif
 }
 
 void sampleMAX30102() {
@@ -163,7 +236,16 @@ void sampleMAX30102() {
 
   Wire.beginTransmission(I2C_ADDR_MAX30102);
   Wire.write(0x07);
-  if (Wire.endTransmission(false) != 0) return;
+  if (Wire.endTransmission(false) != 0) {
+    max30102Ok = false;
+    lastIr = 0;
+    fingerDetected = false;
+    signalQualityOk = false;
+    bpmVal = 0.0f;
+    spo2Val = 0.0f;
+    piVal = 0.0f;
+    return;
+  }
 
   Wire.requestFrom((uint8_t)I2C_ADDR_MAX30102, (uint8_t)6);
   if (Wire.available() < 6) return;
@@ -172,6 +254,7 @@ void sampleMAX30102() {
   uint32_t ir  = ((uint32_t)Wire.read() << 16) | ((uint32_t)Wire.read() << 8) | Wire.read();
   red &= 0x03FFFF;
   ir  &= 0x03FFFF;
+  lastIr = ir;
 
   if (ir < 50000) {
     fingerDetected = false;
@@ -261,7 +344,7 @@ static void readTemperature() {
   if (mcpAddr == I2C_ADDR_MAX30205) {
     Wire.beginTransmission(I2C_ADDR_MAX30205);
     Wire.write(0x00);
-    if (Wire.endTransmission() != 0) { mcp9808Ok = false; return; }
+    if (Wire.endTransmission() != 0) { mcp9808Ok = false; skinTemp = 0.0f; return; }
     Wire.requestFrom((uint8_t)I2C_ADDR_MAX30205, (uint8_t)2);
     if (Wire.available() >= 2) {
       int16_t raw = (Wire.read() << 8) | Wire.read();
@@ -270,7 +353,7 @@ static void readTemperature() {
   } else {
     Wire.beginTransmission(mcpAddr);
     Wire.write(0x05);
-    if (Wire.endTransmission() != 0) { mcp9808Ok = false; return; }
+    if (Wire.endTransmission() != 0) { mcp9808Ok = false; skinTemp = 0.0f; return; }
     Wire.requestFrom(mcpAddr, (uint8_t)2);
     if (Wire.available() < 2) return;
 
@@ -298,6 +381,8 @@ static void readIMU() {
   Wire.write(startReg);
   if (Wire.endTransmission(false) != 0) {
     imuOk = false;
+    lastGyroRate = 0.0f;
+    lastAccelMag = 0.0f;
     return;
   }
 
@@ -331,20 +416,30 @@ static void readIMU() {
 
   float gyroRate = sqrtf(gx * gx + gy * gy + gz * gz);
   float accelMag = sqrtf(ax * ax + ay * ay + az * az);
+  lastGyroRate = gyroRate;
+  lastAccelMag = accelMag;
   isMoving = (gyroRate > 10.0f) || (fabsf(accelMag - 1.0f) > 0.15f);
 }
 
 void readEnvironmentAndMotion() {
   unsigned long now = millis();
-  if (now - lastRescanTime >= 5000) {
+  bool shouldPrintDiag = false;
+  if (now - lastRescanTime >= DEBUG_INTERVAL_MS) {
     lastRescanTime = now;
     if (!max30102Ok) initMAX30102();
     if (!mcp9808Ok)  scanAndInitMCP9808();
     if (!imuOk)      scanAndInitIMU();
+    shouldPrintDiag = true;
   }
 
   readTemperature();
   readIMU();
+
+#if DEBUG_SENSORS
+  if (shouldPrintDiag) {
+    printSensorDiagnostics();
+  }
+#endif
 }
 
 VitalData getVitalData() {

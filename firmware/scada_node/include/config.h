@@ -55,8 +55,10 @@
 #define PASS_PRE_ALARM_MS     15000 // 15 seconds no motion
 #define PASS_FULL_ALARM_MS    30000 // 30 seconds no motion
 
-// 6. Node ID Configuration
+// 6. Node ID & Debug Configuration
 #define DEFAULT_NODE_ID       1
+#define DEBUG_SENSORS         1    // 1 = tampilkan ringkasan debug semua sensor tiap 5 detik
+#define DEBUG_INTERVAL_MS     5000
 
 // 7. Compact 8-Byte Telemetry Data Structure
 #pragma pack(push, 1)

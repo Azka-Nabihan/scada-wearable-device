@@ -14,4 +14,5 @@ struct VitalData {
 void initSensors();
 void sampleMAX30102();
 void readEnvironmentAndMotion();
+void printSensorDiagnostics();
 VitalData getVitalData();

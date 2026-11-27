@@ -126,12 +126,12 @@ void setup() {
   WiFi.mode(WIFI_OFF);
   btStop();
 
-  // 2. Inisialisasi Bus I2C & Sensor Fisik (MAX30102, MCP9808, BMI160/LSM6DS3)
+  // 2. Inisialisasi Hardware PASS & Buzzer lebih dulu agar PIN_SOS_BUTTON sudah INPUT_PULLUP saat debug boot
+  initPassHardware();
+
+  // 3. Inisialisasi Bus I2C & Sensor Fisik (MAX30102, MCP9808, BMI160/LSM6DS3)
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_FREQ_HZ);
   initSensors();
-
-  // 3. Inisialisasi Hardware PASS & Buzzer
-  initPassHardware();
 
   // 4. Inisialisasi Modul LoRa Ra-02 (SX1278 433 MHz)
   SPI.begin(PIN_LORA_SCK, PIN_LORA_MISO, PIN_LORA_MOSI, PIN_LORA_SS);
@@ -139,9 +139,11 @@ void setup() {
   LoRa.setPins(PIN_LORA_SS, PIN_LORA_RST, PIN_LORA_DIO0);
 
   if (!LoRa.begin(LORA_FREQUENCY_HZ)) {
-    Serial.println("[ERROR] Inisialisasi LoRa gagal! Periksa kabel SPI.");
+    Serial.printf("[LORA] FAIL! Cek SPI (SCK:%d MISO:%d MOSI:%d NSS:%d RST:%d DIO0:%d) & 3V3/GND.\n",
+                  PIN_LORA_SCK, PIN_LORA_MISO, PIN_LORA_MOSI, PIN_LORA_SS, PIN_LORA_RST, PIN_LORA_DIO0);
     while (1) delay(1000);
   }
+  Serial.println("[LORA] OK (Ra-02 433 MHz, SF7, BW125k, 17 dBm).");
 
   LoRa.setTxPower(LORA_TX_POWER_DBM);
   LoRa.setSpreadingFactor(LORA_SPREADING_FACTOR);
